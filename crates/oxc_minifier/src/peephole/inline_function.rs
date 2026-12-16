@@ -325,6 +325,40 @@ fn can_repeat_creation(func: &Function<'_>) -> bool {
     !func.r#async && !func.generator && func.params.is_simple_parameter_list()
 }
 
+/// Whether calling `func` can create a function or class. Once `func` moves into
+/// a nested scope (a function, class field, static block or block), such a closure
+/// keeps that scope chain alive, with every value the chain captures, for as long
+/// as the closure lives: a disposer returned from a helper inlined into a callback
+/// kept the callback's arguments alive.
+fn creates_closures(func: &Function<'_>) -> bool {
+    #[derive(Default)]
+    struct ClosureFinder {
+        found: bool,
+    }
+    impl<'a> VisitJs<'a> for ClosureFinder {
+        fn visit_statement(&mut self, stmt: &Statement<'a>) {
+            if !self.found {
+                walk_js::walk_statement(self, stmt);
+            }
+        }
+        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {
+            self.found = true;
+        }
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {
+            self.found = true;
+        }
+        fn visit_class(&mut self, _: &Class<'a>) {
+            self.found = true;
+        }
+    }
+    let mut finder = ClosureFinder::default();
+    finder.visit_formal_parameters(&func.params);
+    if let Some(body) = &func.body {
+        finder.visit_function_body(body);
+    }
+    finder.found
+}
+
 fn without_labels<'a, 's>(mut stmt: &'s Statement<'a>) -> &'s Statement<'a> {
     while let Statement::LabeledStatement(label) = stmt {
         stmt = &label.body;
@@ -570,6 +604,9 @@ impl<'a> DeclarationInliner<'a, '_> {
             };
             let init = &mut decl.declarations[declarator_idx as usize].init;
             let Some(Expression::FunctionExpression(func)) = init else { return None };
+            if creates_closures(func) {
+                return None;
+            }
             if PlacementCheck::check(func, &self.bindings.names, self.ctx.scoping(), true)?
                 .conflict
                 .is_some()
@@ -590,6 +627,9 @@ impl<'a> DeclarationInliner<'a, '_> {
         };
         if self.destination != self.ctx.current_scope_id() {
             let Statement::FunctionDeclaration(func) = slot else { unreachable!() };
+            if creates_closures(func) {
+                return None;
+            }
             if let Some(name) = PlacementCheck::check(
                 func,
                 &self.bindings.names,
