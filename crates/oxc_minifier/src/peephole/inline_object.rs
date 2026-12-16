@@ -9,7 +9,7 @@ use oxc_span::GetSpan;
 use oxc_syntax::number::ToJsString;
 
 use super::PeepholeOptimizations;
-use crate::{TraverseCtx, generated::ancestor::Ancestor};
+use crate::{TraverseCtx, generated::ancestor::Ancestor, symbol_value::FreshValueKind};
 
 pub struct ObjectReads<'a> {
     state: ReadState,
@@ -28,10 +28,19 @@ struct Property<'a> {
 }
 
 impl<'a> ObjectReads<'a> {
-    pub(super) fn register(decl: &VariableDeclarator<'a>, ctx: &mut TraverseCtx<'a>) {
-        let BindingPattern::BindingIdentifier(ident) = &decl.id else { return };
+    fn register(
+        ident: &BindingIdentifier<'a>,
+        object: &ObjectExpression<'a>,
+        ctx: &mut TraverseCtx<'a>,
+    ) {
         let symbol_id = ident.symbol_id();
-        if !ctx.state.symbols.usage(symbol_id).has_reads()
+        let usage = ctx.state.symbols.usage(symbol_id);
+        if object.properties.is_empty()
+            || ctx.is_tree_shake_only()
+            || !usage.has_reads()
+            || usage.has_writes()
+            || usage.has_only_member_write_target_reads()
+            || ctx.state.symbols.is_implicitly_observable(symbol_id)
             || !matches!(
                 ctx.ancestor(1),
                 Ancestor::ProgramBody(_)
@@ -40,7 +49,7 @@ impl<'a> ObjectReads<'a> {
             )
             || !PeepholeOptimizations::can_remove_unused_declarators(ctx)
             || !ctx.scoping().symbol_redeclarations(symbol_id).is_empty()
-            || ctx.state.symbols.usage(symbol_id).has_writes()
+            || !object.is_literal_value(false, ctx)
         {
             return;
         }
@@ -51,6 +60,7 @@ impl<'a> ObjectReads<'a> {
     }
 
     pub(super) fn finish_pass(ctx: &mut TraverseCtx<'a>) {
+        ctx.state.symbols.register_objects = false;
         let scoping = ctx.scoping.scoping();
         let mut revisit = false;
         ctx.state.symbols.object_reads.retain(|&symbol_id, object| {
@@ -81,16 +91,27 @@ impl<'a> ObjectReads<'a> {
     }
 
     pub(super) fn visit_read(expr: &mut Expression<'a>, ctx: &mut TraverseCtx<'a>) {
-        if ctx.state.symbols.object_reads.is_empty()
-            || PeepholeOptimizations::is_delete_argument(ctx)
-        {
+        if ctx.state.symbols.object_reads.is_empty() {
             return;
         }
-        let Some(member) = expr.get_member_expr() else { return };
+        let member = match expr {
+            Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
+            _ => expr.as_member_expression(),
+        };
+        let Some(member) = member else { return };
         let Expression::Identifier(ident) = member.object() else { return };
         let Some(symbol_id) = ctx.scoping().get_reference(ident.reference_id()).symbol_id() else {
             return;
         };
+        if !ctx
+            .state
+            .symbols
+            .value(symbol_id)
+            .is_some_and(|value| value.kind == FreshValueKind::Object)
+            || PeepholeOptimizations::is_delete_argument(ctx)
+        {
+            return;
+        }
         let is_module = ctx.source_type().is_module();
         let Some(object) = ctx.state.symbols.object_reads.get_mut(&symbol_id) else { return };
         let Some(name) = Self::key(member) else { return };
@@ -161,14 +182,14 @@ impl Property<'_> {
 
 impl<'a> PeepholeOptimizations {
     pub(super) fn init_object_properties(
-        decl: &mut VariableDeclarator<'a>,
+        ident: &BindingIdentifier<'a>,
+        object: &mut ObjectExpression<'a>,
         ctx: &mut TraverseCtx<'a>,
     ) {
-        let (BindingPattern::BindingIdentifier(ident), Some(Expression::ObjectExpression(object))) =
-            (&decl.id, &mut decl.init)
-        else {
+        if ctx.state.symbols.register_objects {
+            ObjectReads::register(ident, object, ctx);
             return;
-        };
+        }
         let symbol_id = ident.symbol_id();
         let Some(reads) = ctx.state.symbols.object_reads.get(&symbol_id) else { return };
         if matches!(reads.state, ReadState::Collecting(_)) {
@@ -177,7 +198,6 @@ impl<'a> PeepholeOptimizations {
         let mut reads = ctx.state.symbols.object_reads.remove(&symbol_id).unwrap();
         let frame = ctx.state.body_frames.last();
         if ctx.state.symbols.seen_references.has_bit(symbol_id.index())
-            || ctx.state.symbols.is_implicitly_observable(symbol_id)
             || frame.annex_b_functions.contains(&ident.name)
             || (frame.hoisted_var_inlining_unsafe
                 && !Self::only_reachable_after_init(symbol_id, ctx))

@@ -588,9 +588,6 @@ impl<'a> Traverse<'a> for PeepholeOptimizations {
         decl: &mut VariableDeclarator<'a>,
         ctx: &mut TraverseCtx<'a>,
     ) {
-        if !ctx.state.symbols.object_reads.is_empty() {
-            Self::init_object_properties(decl, ctx);
-        }
         Self::init_symbol_value(decl, ctx);
         // Per-declarator update of the body-unsafe flag. Catches multi-declarator
         // statements (`var [x=call()] = '', flag = true;`, possibly produced by

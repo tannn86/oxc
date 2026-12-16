@@ -49,6 +49,10 @@ fn inline_object_properties() {
         "const obj = {x: 1, y: 2}; if (false) escape(obj); use(obj.x, obj.y);",
         "use(1, 2);",
     );
+    test_smallest(
+        "const red = 'red', styles = {red, green: 'green', blue: 'blue'}; use(styles.red, styles.green);",
+        "use('red', 'green');",
+    );
 }
 
 #[test]

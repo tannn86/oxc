@@ -10,7 +10,7 @@ use oxc_semantic::IsGlobalReference;
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 
-use super::{ObjectReads, PeepholeOptimizations};
+use super::PeepholeOptimizations;
 use crate::{
     ReusableTraverseCtx, Traverse, TraverseCtx, minifier_traverse::traverse_mut_with_ctx,
     symbol_liveness, symbol_metadata::MemberWriteEffect,
@@ -58,8 +58,7 @@ impl<'a> Normalize {
 }
 
 impl<'a> Traverse<'a> for Normalize {
-    fn exit_program(&mut self, node: &mut Program<'a>, ctx: &mut TraverseCtx<'a>) {
-        ObjectReads::finish_pass(ctx);
+    fn exit_program(&mut self, node: &mut Program<'a>, _ctx: &mut TraverseCtx<'a>) {
         if self.options.remove_unnecessary_use_strict && node.source_type.is_module() {
             node.directives.drain_filter(|d| d.is_use_strict());
         }
@@ -125,19 +124,6 @@ impl<'a> Traverse<'a> for Normalize {
         }
     }
 
-    fn exit_variable_declarator(
-        &mut self,
-        decl: &mut VariableDeclarator<'a>,
-        ctx: &mut TraverseCtx<'a>,
-    ) {
-        if let Some(Expression::ObjectExpression(object)) = &decl.init
-            && !object.properties.is_empty()
-            && !ctx.is_tree_shake_only()
-        {
-            ObjectReads::register(decl, ctx);
-        }
-    }
-
     fn exit_statement(&mut self, stmt: &mut Statement<'a>, ctx: &mut TraverseCtx<'a>) {
         match stmt {
             Statement::DebuggerStatement(debugger) if ctx.options().drop_debugger => {
@@ -157,17 +143,6 @@ impl<'a> Traverse<'a> for Normalize {
                 let Expression::ParenthesizedExpression(paren_expr) = expr else { unreachable!() };
                 paren_expr.unbox().expression
             });
-        }
-        if !ctx.state.symbols.object_reads.is_empty()
-            && matches!(
-                expr,
-                Expression::StaticMemberExpression(_)
-                    | Expression::ComputedMemberExpression(_)
-                    | Expression::ChainExpression(_)
-            )
-            && !matches!(ctx.parent(), Ancestor::ParenthesizedExpressionExpression(_))
-        {
-            ObjectReads::visit_read(expr, ctx);
         }
         // Handled outside the match below so the replacement can go through
         // `ctx.replace_expression`, which walks the dropped call (its

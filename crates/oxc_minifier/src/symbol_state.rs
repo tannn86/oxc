@@ -41,6 +41,7 @@ pub struct SymbolState<'a> {
     /// symbols, so indexed writes intentionally panic if that contract changes.
     values: IndexVec<SymbolId, Option<SymbolValue<'a>>>,
     pub(crate) seen_references: BitSet<'a>,
+    pub(crate) register_objects: bool,
     pub(crate) object_reads: FxHashMap<SymbolId, ObjectReads<'a>>,
     persistent: FxHashMap<SymbolId, PersistentSymbolMetadata>,
     liveness: Option<SymbolLiveness<'a>>,
@@ -70,6 +71,7 @@ impl<'a> SymbolState<'a> {
             usage,
             values,
             seen_references: BitSet::new_in(scoping.symbols_len(), allocator),
+            register_objects: true,
             object_reads: FxHashMap::default(),
             persistent: FxHashMap::default(),
             liveness: SymbolLiveness::new_if_enabled(source_type, options, scoping, allocator),

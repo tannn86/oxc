@@ -16,12 +16,15 @@ use crate::symbol_value::{FreshValueKind, InitializedValue, SymbolValue, ValueOr
 use super::PeepholeOptimizations;
 
 impl<'a> PeepholeOptimizations {
-    pub fn init_symbol_value(decl: &VariableDeclarator<'a>, ctx: &mut TraverseCtx<'a>) {
+    pub fn init_symbol_value(decl: &mut VariableDeclarator<'a>, ctx: &mut TraverseCtx<'a>) {
         let Ancestor::VariableDeclarationDeclarations(declaration) = ctx.parent() else {
             unreachable!();
         };
         let declaration_kind = *declaration.kind();
         let BindingPattern::BindingIdentifier(ident) = &decl.id else { return };
+        if let Some(Expression::ObjectExpression(object)) = &mut decl.init {
+            Self::init_object_properties(ident, object, ctx);
+        }
         let symbol_id = ident.symbol_id();
         // An absent initializer can imply `undefined`, but only explicit
         // constants establish the falsy fact.
