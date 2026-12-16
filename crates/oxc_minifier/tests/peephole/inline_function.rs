@@ -377,8 +377,10 @@ fn inline_into_nested_blocks() {
         "function f() { return log(); } if (cond) { let log; let x = get(); use(x, f); }",
         "if (cond) { let x = get(); use(x, function() { return log(); }); }",
     );
-    // A function that creates a closure stays in its declaring scope.
-    test_same_smallest("function f() { return x => x; } if (cond) { let x = get(); use(x, f); }");
+    test_smallest(
+        "function f() { return x => x; } if (cond) { let x = get(); use(x, f); }",
+        "if (cond) { let x = get(); use(x, function() { return x => x; }); }",
+    );
     test_options_source_type(
         "function outer() { function f() { return log(); } if (cond) { let x = get(); use(x, f); } }",
         "function outer() { if (cond) { let x = get(); use(x, function() { return log(); }); } }",
@@ -510,7 +512,7 @@ fn nested_calls_to_function_initializers() {
     test_smallest(
         r"export function install() {
             var classifyRE = /(?:^|[-_])(\w)/g, classify = function(str) {
-                return str.replace(classifyRE, upper).replace(/[-_]/g, '');
+                return str.replace(classifyRE, function(c) { return c.toUpperCase() }).replace(/[-_]/g, '');
             };
             setup();
             formatComponentName = function(name) { return name ? classify(name) : '<Anonymous>' };
@@ -518,7 +520,7 @@ fn nested_calls_to_function_initializers() {
         r"export function install() {
             var classifyRE = /(?:^|[-_])(\w)/g;
             setup(), formatComponentName = function(name) {
-                return name ? name.replace(classifyRE, upper).replace(/[-_]/g, '') : '<Anonymous>';
+                return name ? name.replace(classifyRE, function(c) { return c.toUpperCase() }).replace(/[-_]/g, '') : '<Anonymous>';
             };
         }",
     );
@@ -619,14 +621,17 @@ fn nested_call_conflicts_in_one_pass() {
         0,
         &first_pass,
     );
-    // Placed in the declaring scope, since a closure is not moved into a nested function.
-    test_smallest(
+    test_options_once_with_iterations(
         "function report(x, data, y) { data && each(data, y, () => use(x, data)); }
-        report(x, read(), y);",
-        "{
-            let _0 = x, data = read(), _1 = y;
-            data && each(data, _1, () => use(_0, data));
+        export function run(x, y) { report(x, read(), y); }",
+        "export function run(x, y) {
+            {
+                let _0 = x, data = read(), _1 = y;
+                data && each(data, _1, () => use(_0, data));
+            }
         }",
+        0,
+        &first_pass,
     );
     test_options_once_with_iterations(
         "export function outer(value) {
@@ -715,32 +720,47 @@ fn nested_call_captures() {
     );
 }
 
-/// A closure created by the moved function would keep the destination
-/// scope chain alive, and with it every value that chain captures
-/// (solid's `createRoot` disposer kept the old `mapArray` list alive this way).
+/// A closure created by the moved function runs through the destination's scope
+/// chain, so it must not move below a scope that keeps a heap context (solid's
+/// `createRoot` disposer kept the old `mapArray` list alive this way).
 #[test]
 fn nested_calls_keep_closure_creating_functions() {
+    // Something between the use and the declaration is captured by a closure.
     test_same_smallest(
         "function createDisposer(root) { return () => cleanNode(root); }
         export function createRoot(fn) { let root = {}; return run(() => fn(createDisposer(root))); }",
     );
     test_same_smallest(
-        "function f(x) { return function() { return x; }; } export const run = x => f(x);",
+        "function f(x) { return () => x; } export function run(y) { return use(() => this), items.map(i => f(i)); }",
     );
-    test_same_smallest("function f() { return class {}; } export const run = () => f();");
-    test_same_smallest("function f(x) { use(() => x); } export const run = x => f(x);");
-    test_same_smallest("var helper = function() { return () => value }; run = () => helper()");
     test_same_smallest(
-        "export function install() { var classify = function(s) { return s.replace(re, function(c) { return c.toUpperCase() }) }; setup(), format = function(n) { return classify(n) } }",
+        "function f(x) { return () => x; } export const D = class C { x = f(y); m() { return C; } };",
     );
-    test_same_smallest("function f(x) { return () => x; } export class C { x = f(y); }");
     test_same_smallest(
         "function f(x) { return () => x; } export class C { static { let big = load(); keep(() => big), C.d = f(y); } }",
     );
     test_same_smallest(
         "function f(x) { return () => x; } if (a) { let big = load(); keep(() => big), use(f(y)); }",
     );
-    // Placement in the declaring function's own scope keeps the scope chain.
+    test_same_smallest(
+        "var helper = function() { return () => value }; export function run() { var big = load(); return () => use(big, helper()); }",
+    );
+    // `f` only creates a closure once `g` is placed in it, in the same pass.
+    test_smallest(
+        "function g(x) { return () => x; } function f(y) { return g(y); }
+        export function run() { let big = load(); return keep(() => big), f(1); }",
+        "function f(y) { return function(x) { return () => x; }(y); }
+        export function run() { let big = load(); return keep(() => big), f(1); }",
+    );
+    // Nothing on the way is captured, so the closure retains nothing new.
+    test_smallest(
+        "function f(x) { return () => x; } export const run = x => f(x);",
+        "export const run = x => function(x) { return () => x; }(x);",
+    );
+    test_smallest(
+        "function f(x) { return () => x; } export class C { x = f(y); }",
+        "export class C { x = function(x) { return () => x; }(y); }",
+    );
     test_smallest(
         "function f(x) { return () => x; } export const run = f(y);",
         "export const run = function(x) { return () => x; }(y);",
