@@ -425,9 +425,8 @@ impl<'a> VisitJs<'a> for CapturedScopes<'_> {
         };
         // Classes enter their scope with exactly `StrictMode`; field initializers
         // and methods run as functions.
-        let function_like = flags.is_function()
-            || flags.is_class_static_block()
-            || flags == ScopeFlags::StrictMode;
+        let function_like =
+            flags.is_function() || flags.is_class_static_block() || flags == ScopeFlags::StrictMode;
         if function_like {
             self.depth += 1;
         }
@@ -703,8 +702,7 @@ impl<'a> DeclarationInliner<'a, '_> {
         result: Option<CallResultBinding<'a, '_>>,
     ) -> Option<ArenaBox<'a, Function<'a>>> {
         // Without a closure-creating candidate there is nothing to check.
-        let blocks_closures =
-            self.scopes.captured.is_some() && self.allocates_context_on_the_way();
+        let blocks_closures = self.scopes.captured.is_some() && self.allocates_context_on_the_way();
         let candidate = &self.candidates[index];
         let candidate_stmt_idx = candidate.stmt_idx;
         if let CandidateKind::FunctionInitializer(declarator_idx) = candidate.kind {
