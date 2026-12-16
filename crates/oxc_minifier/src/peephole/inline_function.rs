@@ -331,7 +331,8 @@ fn can_repeat_creation(func: &Function<'_>) -> bool {
 /// closure's scope chain runs through the destination, so it keeps alive every
 /// context allocated there, and the values captured in it, for as long as the
 /// closure lives: a disposer returned from a helper inlined into `createRoot`'s
-/// callback kept the old `mapArray` list alive. See [`CapturedScopes`].
+/// callback kept the old `mapArray` list alive. See
+/// [`DeclarationInliner::allocates_context_on_the_way`].
 fn creates_closures(func: &Function<'_>) -> bool {
     #[derive(Default)]
     struct ClosureFinder {
