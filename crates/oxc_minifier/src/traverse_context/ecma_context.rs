@@ -761,6 +761,10 @@ impl<'a> TraverseCtx<'a, MinifierState<'a>> {
     pub fn replace_statement_settled(&mut self, slot: &mut Statement<'a>, new: Statement<'a>) {
         self.dropped_subtree_collector().visit_statement(slot);
         *slot = new;
+        #[cfg(debug_assertions)]
+        {
+            self.state.settled_ast_change = true;
+        }
     }
 
     /// Replace a statement slot with a value built from the owned old statement.

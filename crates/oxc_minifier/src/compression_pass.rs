@@ -166,8 +166,21 @@ pub fn run_peephole_pass<'a>(
     ctx: &mut ReusableTraverseCtx<'a>,
 ) -> PassOutcome {
     debug_assert_pass_changes_clean(ctx.get_mut());
+    // A copy of the AST for the no-change check below, in its own arena so that
+    // it does not show in the minifier's arena or allocation counts.
     #[cfg(debug_assertions)]
-    ctx.state_mut().oracle_journal.next_peephole_pass();
+    let snapshot_allocator = oxc_allocator::Allocator::default();
+    #[cfg(debug_assertions)]
+    let snapshot = {
+        use oxc_allocator::CloneIn;
+        program.clone_in(&snapshot_allocator)
+    };
+    #[cfg(debug_assertions)]
+    {
+        let state = ctx.state_mut();
+        state.oracle_journal.next_peephole_pass();
+        state.settled_ast_change = false;
+    }
     ctx.state_mut().symbols.reset_values();
     traverse_mut_with_ctx(&mut PeepholeOptimizations, program, ctx);
 
@@ -189,7 +202,24 @@ pub fn run_peephole_pass<'a>(
     );
     debug_assert_pass_changes_clean(ctx);
 
-    PassOutcome { needs_another_pass: revisit_requested || newly_dead }
+    let needs_another_pass = revisit_requested || newly_dead;
+    // Debug-only no-change check: a pass that requests no further pass must
+    // leave the AST as it found it, or a rewrite changed it without recording
+    // the change and the loop may stop before the fixed point. `ContentEq`
+    // ignores spans and node ids, so rebuilding an equal node (such as the
+    // `var` declarations `KeepVar` hoists out of dead code) is not a change.
+    // A pass with a settled change is skipped: its AST differs by design.
+    #[cfg(debug_assertions)]
+    {
+        use oxc_span::ContentEq;
+        assert!(
+            needs_another_pass || ctx.state.settled_ast_change || program.content_eq(&snapshot),
+            "{} changed the AST without recording a change; mutate it through a \
+             `ctx.replace_*` or `ctx.drop_*` helper, or call `ctx.notice_change()`",
+            ctx.state.oracle_journal.pass(),
+        );
+    }
+    PassOutcome { needs_another_pass }
 }
 
 #[inline]

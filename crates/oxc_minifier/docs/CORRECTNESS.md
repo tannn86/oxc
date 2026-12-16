@@ -240,8 +240,14 @@ when a peephole function wraps a helper, the message points at the line inside
 the wrapper.
 
 Function liveness also asserts that no dead function becomes reachable and that
-no direct `eval` appears after deadness is published. Nothing checks a missed
-change signal yet, so cover that with tests and `--twice`.
+no direct `eval` appears after deadness is published.
+
+A missed change signal is checked too: a peephole pass that requests no further
+pass must leave the AST content-equal (`ContentEq`, which ignores spans and node
+ids) to a copy taken before it. The one exception is a pass that used
+`replace_statement_settled`, whose AST differs by design. The check sees only
+the last pass of a run, so a missed signal in a pass that also made a recorded
+change still needs tests and `--twice`.
 
 ## Known Limitations
 

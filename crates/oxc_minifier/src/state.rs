@@ -163,6 +163,12 @@ pub struct MinifierState<'a> {
     /// reference, for the semantic oracle's error messages.
     #[cfg(debug_assertions)]
     pub(crate) oracle_journal: crate::oracle_journal::OracleJournal,
+
+    /// Whether the current pass made a settled AST change, one that needs no
+    /// further pass (see `TraverseCtx::replace_statement_settled`). The no-change
+    /// check in [`crate::compression_pass`] skips such a pass.
+    #[cfg(debug_assertions)]
+    pub(crate) settled_ast_change: bool,
 }
 
 impl<'a> MinifierState<'a> {
@@ -188,6 +194,8 @@ impl<'a> MinifierState<'a> {
             oracle_live_references: BitSet::new_in(scoping.references_len(), allocator),
             #[cfg(debug_assertions)]
             oracle_journal: crate::oracle_journal::OracleJournal::new(scoping.references_len()),
+            #[cfg(debug_assertions)]
+            settled_ast_change: false,
         }
     }
 
