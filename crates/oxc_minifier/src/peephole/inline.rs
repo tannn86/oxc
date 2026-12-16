@@ -310,7 +310,7 @@ impl<'a> PeepholeOptimizations {
             .then_some(InitializedValue::Constant(constant))
     }
 
-    fn only_reachable_after_init(symbol_id: SymbolId, ctx: &TraverseCtx<'a>) -> bool {
+    pub(super) fn only_reachable_after_init(symbol_id: SymbolId, ctx: &TraverseCtx<'a>) -> bool {
         const MAX_SYMBOLS: usize = 32;
         const MAX_CALLER_REFERENCES: usize = 128;
 

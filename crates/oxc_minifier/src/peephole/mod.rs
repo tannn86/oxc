@@ -3,6 +3,7 @@ mod fold_constants;
 mod iife;
 mod inline;
 mod inline_function;
+mod inline_object;
 mod minimize_binary_expression;
 mod minimize_conditional_expression;
 mod minimize_conditions;
@@ -34,6 +35,7 @@ use oxc_span::GetSpan;
 use crate::{Traverse, TraverseCtx, state::BodyFrame};
 
 pub use self::inline_function::PlacementBindings;
+pub use self::inline_object::ObjectReads;
 use self::minimize_statements::Jump;
 pub use self::normalize::{Normalize, NormalizeOptions};
 
@@ -418,6 +420,7 @@ impl<'a> Traverse<'a> for PeepholeOptimizations {
     }
 
     fn exit_program(&mut self, program: &mut Program<'a>, ctx: &mut TraverseCtx<'a>) {
+        ObjectReads::finish_pass(ctx);
         // skip merging import / export for cjs and scripts as they can't contain import stmt
         if !ctx.source_type().is_script() && !ctx.source_type().is_commonjs() {
             Self::merge_imports(&mut program.body, ctx);
@@ -585,6 +588,9 @@ impl<'a> Traverse<'a> for PeepholeOptimizations {
         decl: &mut VariableDeclarator<'a>,
         ctx: &mut TraverseCtx<'a>,
     ) {
+        if !ctx.state.symbols.object_reads.is_empty() {
+            Self::init_object_properties(decl, ctx);
+        }
         Self::init_symbol_value(decl, ctx);
         // Per-declarator update of the body-unsafe flag. Catches multi-declarator
         // statements (`var [x=call()] = '', flag = true;`, possibly produced by
@@ -690,10 +696,12 @@ impl<'a> Traverse<'a> for PeepholeOptimizations {
                     Self::fold_sequence_expression(expr, ctx);
                 }
                 Expression::StaticMemberExpression(_) => {
+                    ObjectReads::visit_read(expr, ctx);
                     Self::fold_static_member_expr(expr, ctx);
                     Self::replace_known_property_access(expr, ctx);
                 }
                 Expression::ComputedMemberExpression(_) => {
+                    ObjectReads::visit_read(expr, ctx);
                     Self::fold_computed_member_expr(expr, ctx);
                     Self::replace_known_property_access(expr, ctx);
                 }
@@ -705,6 +713,7 @@ impl<'a> Traverse<'a> for PeepholeOptimizations {
                     Self::substitute_rotate_logical_expression(expr, ctx);
                 }
                 Expression::ChainExpression(_) => {
+                    ObjectReads::visit_read(expr, ctx);
                     Self::fold_chain_expr(expr, ctx);
                     Self::substitute_chain_expression(expr, ctx);
                 }
