@@ -326,42 +326,6 @@ fn can_repeat_creation(func: &Function<'_>) -> bool {
     !func.r#async && !func.generator && func.params.is_simple_parameter_list()
 }
 
-/// Whether calling `func` can create a function or class. Once `func` moves into
-/// a nested scope (a function, class member, static block or block), such a
-/// closure's scope chain runs through the destination, so it keeps alive every
-/// context allocated there, and the values captured in it, for as long as the
-/// closure lives: a disposer returned from a helper inlined into `createRoot`'s
-/// callback kept the old `mapArray` list alive. See
-/// [`DeclarationInliner::allocates_context_on_the_way`].
-fn creates_closures(func: &Function<'_>) -> bool {
-    #[derive(Default)]
-    struct ClosureFinder {
-        found: bool,
-    }
-    impl<'a> VisitJs<'a> for ClosureFinder {
-        fn visit_statement(&mut self, stmt: &Statement<'a>) {
-            if !self.found {
-                walk_js::walk_statement(self, stmt);
-            }
-        }
-        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {
-            self.found = true;
-        }
-        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {
-            self.found = true;
-        }
-        fn visit_class(&mut self, _: &Class<'a>) {
-            self.found = true;
-        }
-    }
-    let mut finder = ClosureFinder::default();
-    finder.visit_formal_parameters(&func.params);
-    if let Some(body) = &func.body {
-        finder.visit_function_body(body);
-    }
-    finder.found
-}
-
 fn without_labels<'a, 's>(mut stmt: &'s Statement<'a>) -> &'s Statement<'a> {
     while let Statement::LabeledStatement(label) = stmt {
         stmt = &label.body;
@@ -459,6 +423,14 @@ struct PlacementCheck<'a, 's> {
     function_scope: Option<ScopeId>,
     conflict: Option<Ident<'a>>,
     nested: bool,
+    /// Reject `func` if calling it can create a function or class. Once `func`
+    /// moves into a nested scope (a function, class member, static block or
+    /// block), such a closure's scope chain runs through the destination, so it
+    /// keeps alive every context allocated there, and the values captured in it,
+    /// for as long as the closure lives: a disposer returned from a helper
+    /// inlined into `createRoot`'s callback kept the old `mapArray` list alive.
+    /// Set from [`DeclarationInliner::allocates_context_on_the_way`].
+    reject_closures: bool,
     rejected: bool,
 }
 
@@ -468,6 +440,7 @@ impl<'a, 's> PlacementCheck<'a, 's> {
         names: &'s ArenaIdentHashSet<'a>,
         scoping: &'s Scoping,
         nested: bool,
+        reject_closures: bool,
     ) -> Option<Self> {
         if nested && !can_repeat_creation(func) {
             return None;
@@ -478,10 +451,12 @@ impl<'a, 's> PlacementCheck<'a, 's> {
             function_scope: Some(func.scope_id()),
             conflict: None,
             nested,
+            reject_closures,
             rejected: false,
         };
-        if !names.is_empty() {
-            check.visit_function(func, ScopeFlags::Function);
+        if !names.is_empty() || reject_closures {
+            // Walk `func` itself, so `visit_function` sees only nested functions.
+            walk_js::walk_function(&mut check, func, ScopeFlags::Function);
         }
         (!check.rejected).then_some(check)
     }
@@ -497,6 +472,30 @@ impl<'a> VisitJs<'a> for PlacementCheck<'a, '_> {
     fn visit_expression(&mut self, expr: &Expression<'a>) {
         if !self.rejected {
             walk_js::walk_expression(self, expr);
+        }
+    }
+
+    fn visit_function(&mut self, func: &Function<'a>, flags: ScopeFlags) {
+        if self.reject_closures {
+            self.rejected = true;
+        } else {
+            walk_js::walk_function(self, func, flags);
+        }
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if self.reject_closures {
+            self.rejected = true;
+        } else {
+            walk_js::walk_arrow_function_expression(self, arrow);
+        }
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if self.reject_closures {
+            self.rejected = true;
+        } else {
+            walk_js::walk_class(self, class);
         }
     }
 
@@ -595,26 +594,28 @@ impl<'a> DeclarationInliner<'a, '_> {
         index: usize,
         result: Option<CallResultBinding<'a, '_>>,
     ) -> Option<ArenaBox<'a, Function<'a>>> {
-        let blocks_closures = self.candidate_function(index).is_some_and(creates_closures)
-            && self.allocates_context_on_the_way();
         let candidate = &self.candidates[index];
         let candidate_stmt_idx = candidate.stmt_idx;
         if let CandidateKind::FunctionInitializer(declarator_idx) = candidate.kind {
             if self.function_depth == 0 || !self.can_place_initializer {
                 return None;
             }
+            let reject_closures = self.allocates_context_on_the_way();
             let Statement::VariableDeclaration(decl) = self.before.get_mut(candidate_stmt_idx)?
             else {
                 return None;
             };
             let init = &mut decl.declarations[declarator_idx as usize].init;
             let Some(Expression::FunctionExpression(func)) = init else { return None };
-            if blocks_closures {
-                return None;
-            }
-            if PlacementCheck::check(func, &self.bindings.names, self.ctx.scoping(), true)?
-                .conflict
-                .is_some()
+            if PlacementCheck::check(
+                func,
+                &self.bindings.names,
+                self.ctx.scoping(),
+                true,
+                reject_closures,
+            )?
+            .conflict
+            .is_some()
             {
                 return None;
             }
@@ -625,21 +626,21 @@ impl<'a> DeclarationInliner<'a, '_> {
         if candidate_stmt_idx == self.stmt_idx {
             return None;
         }
+        let nested_placement = self.destination != self.ctx.current_scope_id();
+        let reject_closures = nested_placement && self.allocates_context_on_the_way();
         let slot = if candidate_stmt_idx < self.stmt_idx {
             &mut self.before[candidate_stmt_idx]
         } else {
             &mut self.after[candidate_stmt_idx - self.stmt_idx - 1]
         };
-        if self.destination != self.ctx.current_scope_id() {
+        if nested_placement {
             let Statement::FunctionDeclaration(func) = slot else { unreachable!() };
-            if blocks_closures {
-                return None;
-            }
             if let Some(name) = PlacementCheck::check(
                 func,
                 &self.bindings.names,
                 self.ctx.scoping(),
                 self.function_depth != 0,
+                reject_closures,
             )?
             .conflict
             {
@@ -652,28 +653,6 @@ impl<'a> DeclarationInliner<'a, '_> {
             unreachable!();
         };
         Some(func)
-    }
-
-    /// The function a candidate would place, if it is one.
-    fn candidate_function(&self, index: usize) -> Option<&Function<'a>> {
-        let candidate = &self.candidates[index];
-        let stmt = match candidate.stmt_idx.cmp(&self.stmt_idx) {
-            std::cmp::Ordering::Less => &self.before[candidate.stmt_idx],
-            std::cmp::Ordering::Greater => &self.after[candidate.stmt_idx - self.stmt_idx - 1],
-            std::cmp::Ordering::Equal => return None,
-        };
-        match (candidate.kind, stmt) {
-            (CandidateKind::FunctionDeclaration, Statement::FunctionDeclaration(func)) => {
-                Some(func)
-            }
-            (CandidateKind::FunctionInitializer(i), Statement::VariableDeclaration(decl)) => {
-                match &decl.declarations.get(i as usize)?.init {
-                    Some(Expression::FunctionExpression(func)) => Some(func),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
     }
 
     /// Whether a scope between the destination and the declaring scope may keep a
@@ -736,6 +715,7 @@ impl<'a> DeclarationInliner<'a, '_> {
                     function_scope: None,
                     conflict: None,
                     nested: false,
+                    reject_closures: false,
                     rejected: false,
                 };
                 check.visit_expression(init);
