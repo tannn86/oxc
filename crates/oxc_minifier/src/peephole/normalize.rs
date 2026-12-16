@@ -57,6 +57,29 @@ impl<'a> Normalize {
     }
 }
 
+impl Normalize {
+    /// An arrow reads `this`-like values from its enclosing function's context.
+    fn record_arrow_capture(ctx: &mut TraverseCtx<'_>) {
+        let mut through_arrow = false;
+        let mut target = None;
+        for scope_id in ctx.scoping().scope_ancestors(ctx.current_scope_id()) {
+            let flags = ctx.scoping().scope_flags(scope_id);
+            if flags.is_arrow() {
+                through_arrow = true;
+            } else if flags.is_function()
+                || flags.is_class_static_block()
+                || ctx.state.class_scopes.contains(&scope_id)
+            {
+                target = through_arrow.then_some(scope_id);
+                break;
+            }
+        }
+        if let Some(scope_id) = target {
+            ctx.state.arrow_captured_function_scopes.insert(scope_id);
+        }
+    }
+}
+
 impl<'a> Traverse<'a> for Normalize {
     fn exit_program(&mut self, node: &mut Program<'a>, _ctx: &mut TraverseCtx<'a>) {
         if self.options.remove_unnecessary_use_strict && node.source_type.is_module() {
@@ -68,6 +91,36 @@ impl<'a> Traverse<'a> for Normalize {
     // registered function declarations and implicitly observable bindings.
     // Each post-flush analysis derives ownership and reachability from the
     // current semantic references.
+    fn enter_class(&mut self, class: &mut Class<'a>, ctx: &mut TraverseCtx<'a>) {
+        if let Some(scope_id) = class.scope_id.get() {
+            ctx.state.class_scopes.insert(scope_id);
+        }
+    }
+
+    fn enter_this_expression(&mut self, _: &mut ThisExpression, ctx: &mut TraverseCtx<'a>) {
+        Self::record_arrow_capture(ctx);
+    }
+
+    fn enter_super(&mut self, _: &mut Super, ctx: &mut TraverseCtx<'a>) {
+        Self::record_arrow_capture(ctx);
+    }
+
+    fn enter_new_target(&mut self, _: &mut NewTarget, ctx: &mut TraverseCtx<'a>) {
+        Self::record_arrow_capture(ctx);
+    }
+
+    fn enter_identifier_reference(
+        &mut self,
+        ident: &mut IdentifierReference<'a>,
+        ctx: &mut TraverseCtx<'a>,
+    ) {
+        if ident.name == "arguments"
+            && ctx.scoping().get_reference(ident.reference_id()).symbol_id().is_none()
+        {
+            Self::record_arrow_capture(ctx);
+        }
+    }
+
     fn enter_function(&mut self, node: &mut Function<'a>, ctx: &mut TraverseCtx<'a>) {
         symbol_liveness::register_function(node, ctx);
     }

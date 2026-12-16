@@ -1,9 +1,9 @@
 checker.ts:
   file size: 2922154 # 2.92 MB
-  sys allocs: 591
-  sys reallocs: 59
-  sys deallocs: 591
-  sys alloc bytes: 18588340 # 18.59 MB
+  sys allocs: 51
+  sys reallocs: 8
+  sys deallocs: 51
+  sys alloc bytes: 17186404 # 17.19 MB
   sys peak growth: 10169664 # 10.17 MB
   arena allocs: 41000
   arena reallocs: 2323
@@ -11,9 +11,9 @@ checker.ts:
 
 App.tsx:
   file size: 415342 # 415.34 kB
-  sys allocs: 44
+  sys allocs: 49
   sys reallocs: 10
-  sys deallocs: 44
+  sys deallocs: 49
   sys alloc bytes: 2309181 # 2.31 MB
   sys peak growth: 1612528 # 1.61 MB
   arena allocs: 5216
@@ -33,10 +33,10 @@ RadixUIAdoptionSection.jsx:
 
 pdf.mjs:
   file size: 567296 # 567.30 kB
-  sys allocs: 2064
-  sys reallocs: 212
-  sys deallocs: 2064
-  sys alloc bytes: 5566727 # 5.57 MB
+  sys allocs: 1957
+  sys reallocs: 201
+  sys deallocs: 1957
+  sys alloc bytes: 5509591 # 5.51 MB
   sys peak growth: 3693601 # 3.69 MB
   arena allocs: 13700
   arena reallocs: 1402
@@ -44,10 +44,10 @@ pdf.mjs:
 
 antd.js:
   file size: 6686316 # 6.69 MB
-  sys allocs: 4076
-  sys reallocs: 183
-  sys deallocs: 4076
-  sys alloc bytes: 33628727 # 33.63 MB
+  sys allocs: 163
+  sys reallocs: 8
+  sys deallocs: 163
+  sys alloc bytes: 33240611 # 33.24 MB
   sys peak growth: 19934797 # 19.93 MB
   arena allocs: 120996
   arena reallocs: 9531
@@ -55,10 +55,10 @@ antd.js:
 
 binder.ts:
   file size: 193077 # 193.08 kB
-  sys allocs: 103
-  sys reallocs: 10
-  sys deallocs: 103
-  sys alloc bytes: 1158146 # 1.16 MB
+  sys allocs: 34
+  sys reallocs: 4
+  sys deallocs: 34
+  sys alloc bytes: 1100786 # 1.10 MB
   sys peak growth: 657476 # 657.48 kB
   arena allocs: 2801
   arena reallocs: 231
@@ -66,10 +66,10 @@ binder.ts:
 
 kitchen-sink.tsx:
   file size: 732898 # 732.90 kB
-  sys allocs: 511
-  sys reallocs: 191
-  sys deallocs: 511
-  sys alloc bytes: 6470069 # 6.47 MB
+  sys allocs: 382
+  sys reallocs: 175
+  sys deallocs: 382
+  sys alloc bytes: 6013085 # 6.01 MB
   sys peak growth: 3707674 # 3.71 MB
   arena allocs: 17031
   arena reallocs: 857

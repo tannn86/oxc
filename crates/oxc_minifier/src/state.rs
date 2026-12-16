@@ -153,6 +153,11 @@ pub struct MinifierState<'a> {
     pub(crate) dirty_statement_scratch: ArenaVec<'a, usize>,
     pub(crate) placement_function_scopes: ArenaVec<'a, ScopeId>,
     pub(crate) placement_bindings: Option<PlacementBindings<'a>>,
+    /// Class scopes, and function scopes whose `this`, `super`, `new.target` or
+    /// `arguments` an arrow reads, recorded by `Normalize` for the context check
+    /// in `inline_function.rs`.
+    pub(crate) class_scopes: FxHashSet<ScopeId>,
+    pub(crate) arrow_captured_function_scopes: FxHashSet<ScopeId>,
 
     /// Scratch set of live references for the semantic oracle (see
     /// `crate::semantic_oracle`), grown alongside `PassChanges::removed_references`.
@@ -184,6 +189,8 @@ impl<'a> MinifierState<'a> {
             dirty_statement_scratch: ArenaVec::new_in(&allocator),
             placement_function_scopes: ArenaVec::new_in(&allocator),
             placement_bindings: None,
+            class_scopes: FxHashSet::default(),
+            arrow_captured_function_scopes: FxHashSet::default(),
             #[cfg(debug_assertions)]
             oracle_live_references: BitSet::new_in(scoping.references_len(), allocator),
             #[cfg(debug_assertions)]

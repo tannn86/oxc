@@ -1,7 +1,3 @@
-use std::cell::Cell;
-
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use oxc_allocator::{ArenaBox, ArenaHashMap, ArenaVec, GetAllocator};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{VisitJs, VisitJsMut, walk_js, walk_js_mut};
@@ -33,9 +29,6 @@ struct Candidate {
 struct PlacementScopes<'a> {
     blocks: bool,
     functions: ArenaVec<'a, ScopeId>,
-    /// [`CapturedScopes`] under the declaring scope, collected when a candidate
-    /// creates a closure.
-    captured: Option<FxHashSet<ScopeId>>,
 }
 
 impl<'a> PeepholeOptimizations {
@@ -142,8 +135,7 @@ impl Candidate {
         };
 
         let mut any_sloppy = false;
-        let mut any_closures = false;
-        let mut scopes = PlacementScopes { blocks: false, functions, captured: None };
+        let mut scopes = PlacementScopes { blocks: false, functions };
         let allow_initializers = manual_pure_functions.is_empty()
             && (ctx.parent().is_function_body()
                 || ctx.parent().is_program()
@@ -184,7 +176,6 @@ impl Candidate {
                             continue;
                         };
                         if scopes.record_path(scope, decl_scope_id, func, scoping) {
-                            any_closures |= func.is_some_and(creates_closures);
                             candidates.push(Self { stmt_idx, kind, symbol_id, placed: false });
                         }
                     }
@@ -249,11 +240,7 @@ impl Candidate {
                 symbol_id,
                 placed: false,
             });
-            any_closures |= creates_closures(f);
-        }
-
-        if any_closures {
-            scopes.captured = Some(CapturedScopes::collect(stmts, scoping));
+            // A use in the declaring scope keeps the closure's scope chain.
         }
 
         if any_sloppy {
@@ -372,100 +359,6 @@ fn creates_closures(func: &Function<'_>) -> bool {
         finder.visit_function_body(body);
     }
     finder.found
-}
-
-/// Scopes under the declaring scope that own a binding a nested function, class
-/// or static block reads or writes, or whose function's `this`, `super`,
-/// `new.target` or `arguments` an arrow reads. Engines keep exactly these in a
-/// heap context that closures created below them retain, so moving a
-/// closure-creating function under any of them can extend those values' lifetime.
-#[derive(Default)]
-struct CapturedScopes<'s> {
-    scoping: Option<&'s Scoping>,
-    /// Function-like nesting depth at which each entered scope was created.
-    depths: FxHashMap<ScopeId, u32>,
-    /// For each entered scope: whether it is function-like, its scope id when it
-    /// is, and whether it is an arrow.
-    stack: Vec<(bool, Option<ScopeId>, bool)>,
-    depth: u32,
-    captured: FxHashSet<ScopeId>,
-}
-
-impl<'s> CapturedScopes<'s> {
-    fn collect(stmts: &[Statement<'_>], scoping: &'s Scoping) -> FxHashSet<ScopeId> {
-        let mut finder = Self { scoping: Some(scoping), ..Self::default() };
-        for stmt in stmts {
-            finder.visit_statement(stmt);
-        }
-        finder.captured
-    }
-
-    /// An arrow reads its enclosing function's `this`-like values from that
-    /// function's context.
-    fn capture_enclosing_function(&mut self) {
-        let mut through_arrow = false;
-        for &(_, function, is_arrow) in self.stack.iter().rev() {
-            if is_arrow {
-                through_arrow = true;
-            } else if let Some(function) = function {
-                if through_arrow {
-                    self.captured.insert(function);
-                }
-                return;
-            }
-        }
-    }
-}
-
-impl<'a> VisitJs<'a> for CapturedScopes<'_> {
-    fn enter_scope(&mut self, flags: ScopeFlags, scope_id: &Cell<Option<ScopeId>>) {
-        let Some(scope_id) = scope_id.get() else {
-            self.stack.push((false, None, false));
-            return;
-        };
-        // Classes enter their scope with exactly `StrictMode`; field initializers
-        // and methods run as functions.
-        let function_like =
-            flags.is_function() || flags.is_class_static_block() || flags == ScopeFlags::StrictMode;
-        if function_like {
-            self.depth += 1;
-        }
-        self.depths.insert(scope_id, self.depth);
-        self.stack.push((function_like, function_like.then_some(scope_id), flags.is_arrow()));
-    }
-
-    fn leave_scope(&mut self) {
-        if let Some((function_like, _, _)) = self.stack.pop()
-            && function_like
-        {
-            self.depth -= 1;
-        }
-    }
-
-    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        let Some(scoping) = self.scoping else { return };
-        let Some(reference_id) = it.reference_id.get() else { return };
-        if let Some(symbol_id) = scoping.get_reference(reference_id).symbol_id() {
-            let scope = scoping.symbol_scope_id(symbol_id);
-            if self.depths.get(&scope).is_some_and(|&depth| depth < self.depth) {
-                self.captured.insert(scope);
-            }
-        } else if it.name == "arguments" {
-            self.capture_enclosing_function();
-        }
-    }
-
-    fn visit_this_expression(&mut self, _: &ThisExpression) {
-        self.capture_enclosing_function();
-    }
-
-    fn visit_super(&mut self, _: &Super) {
-        self.capture_enclosing_function();
-    }
-
-    fn visit_new_target(&mut self, _: &NewTarget) {
-        self.capture_enclosing_function();
-    }
 }
 
 fn without_labels<'a, 's>(mut stmt: &'s Statement<'a>) -> &'s Statement<'a> {
@@ -701,8 +594,8 @@ impl<'a> DeclarationInliner<'a, '_> {
         index: usize,
         result: Option<CallResultBinding<'a, '_>>,
     ) -> Option<ArenaBox<'a, Function<'a>>> {
-        // Without a closure-creating candidate there is nothing to check.
-        let blocks_closures = self.scopes.captured.is_some() && self.allocates_context_on_the_way();
+        let blocks_closures = self.candidate_function(index).is_some_and(creates_closures)
+            && self.allocates_context_on_the_way();
         let candidate = &self.candidates[index];
         let candidate_stmt_idx = candidate.stmt_idx;
         if let CandidateKind::FunctionInitializer(declarator_idx) = candidate.kind {
@@ -715,7 +608,7 @@ impl<'a> DeclarationInliner<'a, '_> {
             };
             let init = &mut decl.declarations[declarator_idx as usize].init;
             let Some(Expression::FunctionExpression(func)) = init else { return None };
-            if blocks_closures && creates_closures(func) {
+            if blocks_closures {
                 return None;
             }
             if PlacementCheck::check(func, &self.bindings.names, self.ctx.scoping(), true)?
@@ -738,7 +631,7 @@ impl<'a> DeclarationInliner<'a, '_> {
         };
         if self.destination != self.ctx.current_scope_id() {
             let Statement::FunctionDeclaration(func) = slot else { unreachable!() };
-            if blocks_closures && creates_closures(func) {
+            if blocks_closures {
                 return None;
             }
             if let Some(name) = PlacementCheck::check(
@@ -760,15 +653,53 @@ impl<'a> DeclarationInliner<'a, '_> {
         Some(func)
     }
 
-    /// Whether a scope between the destination and the declaring scope keeps a heap
-    /// context that a closure created at the destination would retain.
+    /// The function a candidate would place, if it is one.
+    fn candidate_function(&self, index: usize) -> Option<&Function<'a>> {
+        let candidate = &self.candidates[index];
+        let stmt = match candidate.stmt_idx.cmp(&self.stmt_idx) {
+            std::cmp::Ordering::Less => &self.before[candidate.stmt_idx],
+            std::cmp::Ordering::Greater => &self.after[candidate.stmt_idx - self.stmt_idx - 1],
+            std::cmp::Ordering::Equal => return None,
+        };
+        match (candidate.kind, stmt) {
+            (CandidateKind::FunctionDeclaration, Statement::FunctionDeclaration(func)) => {
+                Some(func)
+            }
+            (CandidateKind::FunctionInitializer(i), Statement::VariableDeclaration(decl)) => {
+                match &decl.declarations.get(i as usize)?.init {
+                    Some(Expression::FunctionExpression(func)) => Some(func),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a scope between the destination and the declaring scope may keep a
+    /// heap context, which a closure created at the destination would retain:
+    /// one with direct eval, one whose `this`-like values an arrow reads, or one
+    /// owning a binding that a nested function, class or static block references.
     fn allocates_context_on_the_way(&self) -> bool {
         let scoping = self.ctx.scoping();
+        let state = &self.ctx.state;
         let declaring_scope = self.ctx.current_scope_id();
+        let crosses_function = |from: ScopeId, to: ScopeId| {
+            scoping.scope_ancestors(from).take_while(|&scope| scope != to).any(|scope| {
+                let flags = scoping.scope_flags(scope);
+                flags.is_function()
+                    || flags.is_class_static_block()
+                    || state.class_scopes.contains(&scope)
+            })
+        };
         scoping.scope_ancestors(self.destination).take_while(|&scope| scope != declaring_scope).any(
             |scope| {
-                self.scopes.captured.as_ref().is_none_or(|captured| captured.contains(&scope))
-                    || scoping.scope_flags(scope).contains_direct_eval()
+                scoping.scope_flags(scope).contains_direct_eval()
+                    || state.arrow_captured_function_scopes.contains(&scope)
+                    || scoping.get_bindings(scope).values().any(|&symbol_id| {
+                        scoping
+                            .get_resolved_references(symbol_id)
+                            .any(|reference| crosses_function(reference.scope_id(), scope))
+                    })
             },
         )
     }
